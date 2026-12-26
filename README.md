@@ -2,7 +2,6 @@
 
 ![Crates.io](https://img.shields.io/crates/v/flux-registry-cli)
 ![Rust](https://img.shields.io/badge/rust-stable-orange)
-![Tests](https://img.shields.io/badge/tests-passing-brightgreen)
 ![License](https://img.shields.io/badge/License-MIT-yellow)
 
 > **npm for agent policies — now in Rust.** 🦀 Install and run pre-compiled FLUX bytecode policies from the static GitHub registry.
@@ -13,9 +12,9 @@ A Rust CLI for the FLUX Registry: download, inspect, and execute pre-compiled ag
 
 ## Philosophy
 
-Part of [Working Animal Architecture](https://github.com/SuperInstance/AI-Writings), where **γ + η = C** (genome + nurture = capability). The FLUX Registry is the **breed catalog** — pre-compiled, verified policies that any working animal can be trained on. Install a policy like choosing a breed for a task: the right dog for the right job, the right bytecode for the right fence.
+Part of [Working Animal Architecture](https://github.com/SuperInstance/AI-Writings), where **γ + η = C** (genome + nurture = capability). The FLUX Registry is the **breed catalog** — pre-compiled policies that any working animal can be trained on. Install a policy like choosing a breed for a task: the right dog for the right job, the right bytecode for the right fence.
 
-## Installation
+## Install
 
 ```bash
 cargo install flux-registry-cli
@@ -62,7 +61,7 @@ flux-registry info deadband-controller
 | `flux-registry info <policy>` | Show detailed metadata, inputs, and outputs |
 | `flux-registry run <policy> --input K=V [--input K2=V2]` | Execute a policy with given inputs |
 | `flux-registry remove <policy>` | Remove an installed policy |
-| `flux-registry update-index` | Refresh the local registry cache |
+| `flux-registry update-index` | Check the registry and count its policies |
 
 ## Available Policies
 
@@ -101,88 +100,32 @@ Each policy is a self-contained JSON file:
 }
 ```
 
-### Conservation Guarantees
+### What `run` checks
 
-Every policy declares conservation limits:
+- The bytecode must match the policy's `bytecode_hash` (SHA-256). If a policy has no hash, you are told it was not verified. The hash comes from the same place as the bytecode, so it finds damage and mix-ups, not a dishonest registry.
+- Policy names are letters, digits, `-` and `_`, so a name never leads out of `~/.flux/policies/`.
+- A run succeeds only if it reaches `HALT`. It stops after the policy's `max_steps` (never more than 1,000,000) and the stack holds at most 1024 values. `memory_budget` is not enforced.
+- Every input the policy lists must be given.
+- Range, domain, time and signature opcodes are not implemented and stop the run.
 
-```json
-"conservation": {
-  "max_steps": 100,
-  "memory_budget": 256
-}
-```
+## Library
 
-The VM enforces these at runtime — a policy cannot exceed its step count or memory allocation. This makes FLUX policies safe to run as untrusted code.
-
-## API Reference (Library)
-
-The CLI also exposes a library crate (`flux_registry_cli_lib`) for embedding in other Rust applications:
-
-### `policy` Module
-
-| Type/Function | Description |
-|---------------|-------------|
-| `Policy` | Deserialized policy struct with metadata, bytecode, I/O specs |
-| `Policy::from_json(s)` | Parse a policy from JSON string |
-| `Policy::decode_bytecode()` | Decode base64 bytecode to raw bytes |
-
-### `registry` Module
-
-| Function | Description |
-|----------|-------------|
-| `fetch_index()` | Fetch the remote registry index from GitHub |
-| `fetch_policy(name)` | Download a specific policy JSON |
-| `list_remote()` | List all available policies in the remote registry |
-
-### `store` Module
-
-| Function | Description |
-|----------|-------------|
-| `install_policy(policy)` | Save policy to `~/.flux/policies/` |
-| `list_installed()` | List all locally installed policies |
-| `get_policy(name)` | Load a locally installed policy |
-| `remove_policy(name)` | Delete a locally installed policy |
-
-### `vm` Module
-
-Built-in FLX0 stack-based mini VM for executing registry policies, plus `fluxvm` crate integration for register-based FLUX ISA compatibility.
+The library crate is `flux_registry_cli_lib`:
 
 ```rust
-use flux_registry_cli_lib::vm::run_policy;
+use flux_registry_cli_lib::vm::FluxMiniVm;
 
-let result = run_policy(&bytecode, inputs).unwrap();
-println!("Output: {:?}", result.outputs);
+// PUSH_I8 7, STORE_OUTPUT R1, HALT
+let result = FluxMiniVm::new(&[0x43, 7, 0x41, 1, 0x31], 100).run();
+assert!(result.fault.is_none());
+assert_eq!(result.registers["R1"], 7);
 ```
+
+`policy` holds the manifest (`Policy::verified_bytecode`), `registry` fetches (`RegistryClient`), `store` keeps installed policies (`PolicyStore`).
 
 ## Architecture
 
-```
-┌──────────────────────────────────────────────────────┐
-│                 FLUX Registry (Rust)                  │
-│                                                       │
-│  GitHub (static JSON)          Local (~/.flux/)       │
-│  ┌─────────────────┐          ┌──────────────────┐   │
-│  │ registry/       │  install │ policies/        │   │
-│  │   index.json    │ ───────▶ │   deadband.json  │   │
-│  │   deadband.json │          │   budget.json    │   │
-│  │   budget.json   │          └────────┬─────────┘   │
-│  │   rate-limiter  │                   │              │
-│  │   security.json │          ┌────────▼─────────┐   │
-│  └─────────────────┘          │ flux-registry    │   │
-│                               │ ┌──────────────┐ │   │
-│                               │ │ FLX0 Mini VM │ │   │
-│                               │ │ (built-in)   │ │   │
-│                               │ └──────────────┘ │   │
-│                               │ ┌──────────────┐ │   │
-│                               │ │ fluxvm crate │ │   │
-│                               │ │ (register    │ │   │
-│                               │ │  ISA support)│ │   │
-│                               │ └──────────────┘ │   │
-│                               └──────────────────┘   │
-└───────────────────────────────────────────────────────┘
-```
-
-The CLI includes a built-in FLX0 stack-based mini VM for executing registry policies locally. It also depends on the [`fluxvm`](https://crates.io/crates/fluxvm) crate for register-based FLUX ISA compatibility.
+The CLI reads JSON manifests from the registry on GitHub, keeps them in `~/.flux/policies/`, and runs their FLX0 bytecode with a small built-in stack VM.
 
 ## Testing
 
@@ -194,7 +137,7 @@ cargo test
 cargo test -- --nocapture
 
 # Integration tests use tempfile for isolated policy installs
-cargo test --test integration
+cargo test --test test_cli
 ```
 
 ## Cross-Implementation
@@ -204,8 +147,6 @@ cargo test --test integration
 | [flux-registry](https://github.com/SuperInstance/flux-registry) | Python | `pip install flux-registry` |
 | **flux-registry-cli** | **Rust** | `cargo install flux-registry-cli` |
 | [flux-js](https://github.com/SuperInstance/flux-js) | JavaScript | `npm install flux-js` |
-
-The same policy bytecode runs across all FLUX implementations. Same bytecode — different shells.
 
 ## Ecosystem
 
@@ -223,6 +164,13 @@ The same policy bytecode runs across all FLUX implementations. Same bytecode —
 
 ### Theory
 - [AI-Writings](https://github.com/SuperInstance/AI-Writings) — Paradigm essays
+
+## Version history
+
+| Version | Released | Changes |
+|---|---|---|
+| 0.2.0 | see crates.io | Names are checked, hashes are verified, unfinished runs fail. See CHANGELOG.md |
+| 0.1.x | see crates.io | First releases |
 
 ## License
 

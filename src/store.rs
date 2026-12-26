@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
 
-use crate::policy::Policy;
+use crate::policy::{valid_name, Policy};
 
 /// The local filesystem location for installed policies.
 pub fn flux_home() -> PathBuf {
@@ -46,8 +46,11 @@ impl PolicyStore {
     }
 
     /// Return the path for a given policy name.
-    fn path(&self, name: &str) -> PathBuf {
-        self.policy_dir.join(format!("{name}.json"))
+    fn path(&self, name: &str) -> Result<PathBuf> {
+        if !valid_name(name) {
+            return Err(anyhow!("invalid policy name {name:?}"));
+        }
+        Ok(self.policy_dir.join(format!("{name}.json")))
     }
 
     // ------------------------------------------------------------------
@@ -56,17 +59,20 @@ impl PolicyStore {
 
     /// Write a policy JSON to the local store.
     pub fn save(&self, policy: &Policy) -> Result<PathBuf> {
+        let dest = self.path(&policy.name)?;
         self.ensure_dir()?;
-        let dest = self.path(&policy.name);
         let json = serde_json::to_string_pretty(policy)?;
-        fs::write(&dest, json)?;
+        // write beside the target and rename, so a failed write leaves the old file
+        let tmp = self.policy_dir.join(format!(".{}.tmp", policy.name));
+        fs::write(&tmp, json)?;
+        fs::rename(&tmp, &dest)?;
         Ok(dest)
     }
 
     /// Remove a policy from the local store.
     pub fn remove(&self, name: &str) -> bool {
-        let path = self.path(name);
-        path.exists() && fs::remove_file(path).is_ok()
+        self.path(name)
+            .is_ok_and(|path| path.exists() && fs::remove_file(path).is_ok())
     }
 
     // ------------------------------------------------------------------
@@ -75,7 +81,7 @@ impl PolicyStore {
 
     /// Load an installed policy.
     pub fn get(&self, name: &str) -> Result<Policy> {
-        let path = self.path(name);
+        let path = self.path(name)?;
         if !path.exists() {
             return Err(anyhow!(
                 "Policy '{}' is not installed. Run: flux-registry install {name}",
@@ -85,12 +91,18 @@ impl PolicyStore {
         let data = fs::read_to_string(&path)?;
         let policy: Policy =
             serde_json::from_str(&data).with_context(|| format!("parsing {}", path.display()))?;
+        if policy.name != name {
+            return Err(anyhow!(
+                "{} holds a policy with another name",
+                path.display()
+            ));
+        }
         Ok(policy)
     }
 
     /// Return `true` if the policy is installed.
     pub fn is_installed(&self, name: &str) -> bool {
-        self.path(name).exists()
+        self.path(name).is_ok_and(|p| p.exists())
     }
 
     /// List metadata for every installed policy.
