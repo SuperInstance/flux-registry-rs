@@ -13,7 +13,6 @@ use std::io::{self, Write};
 
 use clap::{Parser, Subcommand};
 
-use flux_registry_cli_lib::policy;
 use flux_registry_cli_lib::registry;
 use flux_registry_cli_lib::store::PolicyStore;
 use flux_registry_cli_lib::vm::FluxMiniVm;
@@ -188,8 +187,7 @@ fn cmd_info(name: &str) -> anyhow::Result<()> {
         let vals = if out.values.is_empty() {
             String::new()
         } else {
-            let pairs: Vec<String> =
-                out.values.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            let pairs: Vec<String> = out.values.iter().map(|(k, v)| format!("{k}={v}")).collect();
             format!(" [{}]", pairs.join(", "))
         };
         println!(
@@ -317,28 +315,18 @@ fn print_policy_table(rows: &[PolicyRow]) {
     let stdout = io::stdout();
     let mut w = stdout.lock();
 
-    let name_w = rows
-        .iter()
-        .map(|r| r.name.len())
-        .max()
-        .unwrap_or(4)
-        .max(4)
-        + 2;
+    let name_w = rows.iter().map(|r| r.name.len()).max().unwrap_or(4).max(4) + 2;
     let ver_w = 10usize;
 
     let _ = writeln!(
         w,
         "  {:<name_w$} {:<ver_w$} {:<8} DESCRIPTION",
-        "NAME",
-        "VERSION",
-        "SIZE"
+        "NAME", "VERSION", "SIZE"
     );
     let _ = writeln!(
         w,
         "  {:<name_w$} {:<ver_w$} {:<8} ──────────",
-        "──────",
-        "──────────",
-        "─────"
+        "──────", "──────────", "─────"
     );
     for r in rows {
         let desc: String = r.description.chars().take(40).collect();

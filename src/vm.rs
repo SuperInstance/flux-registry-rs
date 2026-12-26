@@ -115,41 +115,22 @@ fn read_operand(bytecode: &[u8], pc: usize) -> (i32, usize) {
         0x01 => {
             let size = bytecode[pc] as usize;
             let val = match size {
-                1 => {
-                    if pc + 1 < bytecode.len() {
-                        bytecode[pc + 1] as i8 as i32
-                    } else {
-                        0
-                    }
-                }
-                2 => {
-                    if pc + 2 < bytecode.len() {
-                        i16::from_le_bytes([bytecode[pc + 1], bytecode[pc + 2]]) as i32
-                    } else {
-                        0
-                    }
-                }
-                4 => {
-                    if pc + 4 < bytecode.len() {
-                        i32::from_le_bytes([
-                            bytecode[pc + 1],
-                            bytecode[pc + 2],
-                            bytecode[pc + 3],
-                            bytecode[pc + 4],
-                        ])
-                    } else {
-                        0
-                    }
-                }
+                1 => bytecode.get(pc + 1).map(|&b| b as i8 as i32).unwrap_or(0),
+                2 => bytecode
+                    .get(pc + 1..pc + 3)
+                    .map(|b| i16::from_le_bytes([b[0], b[1]]) as i32)
+                    .unwrap_or(0),
+                4 => bytecode
+                    .get(pc + 1..pc + 5)
+                    .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    .unwrap_or(0),
                 _ => 0,
             };
             (val, pc + 1 + size)
         }
 
         // Register-based ops: single raw byte
-        0x40 | 0x41 | 0x08 | 0x30 | 0x2F => {
-            (bytecode[pc] as i32, pc + 1)
-        }
+        0x40 | 0x41 | 0x08 | 0x30 | 0x2F => (bytecode[pc] as i32, pc + 1),
 
         // PUSH_F32 (0x42): 4-byte IEEE-754 LE float
         0x42 => {
@@ -272,10 +253,7 @@ impl FluxMiniVm {
 
     /// Run to completion.
     pub fn run(&mut self) -> VmResult {
-        while !self.halted
-            && self.steps < self.max_steps
-            && self.pc < self.bytecode.len()
-        {
+        while !self.halted && self.steps < self.max_steps && self.pc < self.bytecode.len() {
             self.steps += 1;
             let opcode = self.bytecode[self.pc];
             self.pc += 1;
@@ -313,115 +291,195 @@ impl FluxMiniVm {
         let s = &mut self.stack;
 
         match opcode {
-            0x00 => {} // NOP
+            0x00 => {}                            // NOP
             0x01 => s.push(operand.unwrap_or(0)), // PUSH
-            0x02 => { s.pop(); } // POP
-            0x03 => { // DUP
-                if let Some(&v) = s.last() { s.push(v); } else { return Err("stack underflow on DUP".into()); }
+            0x02 => {
+                s.pop();
+            } // POP
+            0x03 => {
+                // DUP
+                if let Some(&v) = s.last() {
+                    s.push(v);
+                } else {
+                    return Err("stack underflow on DUP".into());
+                }
             }
-            0x04 => { // SWAP
+            0x04 => {
+                // SWAP
                 let n = s.len();
-                if n < 2 { return Err("stack underflow on SWAP".into()); }
+                if n < 2 {
+                    return Err("stack underflow on SWAP".into());
+                }
                 s.swap(n - 1, n - 2);
             }
-            0x05 => { // OVER
+            0x05 => {
+                // OVER
                 let n = s.len();
-                if n < 2 { return Err("stack underflow on OVER".into()); }
+                if n < 2 {
+                    return Err("stack underflow on OVER".into());
+                }
                 let v = s[n - 2];
                 s.push(v);
             }
-            0x06 => { // ROT
+            0x06 => {
+                // ROT
                 let n = s.len();
-                if n < 3 { return Err("stack underflow on ROT".into()); }
+                if n < 3 {
+                    return Err("stack underflow on ROT".into());
+                }
                 let tmp = s.remove(n - 3);
                 s.push(tmp);
             }
             0x07 => s.clear(), // CLEAR
-            0x08 => { // PEEK
+            0x08 => {
+                // PEEK
                 let idx = operand.unwrap_or(0) as usize;
-                if idx < s.len() { s.push(s[s.len() - 1 - idx]); } else { return Err("PEEK out of bounds".into()); }
+                if idx < s.len() {
+                    s.push(s[s.len() - 1 - idx]);
+                } else {
+                    return Err("PEEK out of bounds".into());
+                }
             }
             0x09 => s.push(s.len() as i32), // DEPTH
 
             // Arithmetic
-            0x0A => { // ADD
+            0x0A => {
+                // ADD
                 let (b, a) = pop2(s)?;
                 s.push(a.wrapping_add(b));
             }
-            0x0B => { // SUB
+            0x0B => {
+                // SUB
                 let (b, a) = pop2(s)?;
                 s.push(a.wrapping_sub(b));
             }
-            0x0C => { // MUL
+            0x0C => {
+                // MUL
                 let (b, a) = pop2(s)?;
                 s.push(a.wrapping_mul(b));
             }
-            0x0D => { // DIV
+            0x0D => {
+                // DIV
                 let (b, a) = pop2(s)?;
-                if b == 0 { return Err("division by zero".into()); }
+                if b == 0 {
+                    return Err("division by zero".into());
+                }
                 s.push(a.wrapping_div(b));
             }
-            0x0E => { // MOD
+            0x0E => {
+                // MOD
                 let (b, a) = pop2(s)?;
-                if b == 0 { return Err("modulo by zero".into()); }
+                if b == 0 {
+                    return Err("modulo by zero".into());
+                }
                 s.push(a.wrapping_rem(b));
             }
-            0x0F => { // EXP
+            0x0F => {
+                // EXP
                 let (b, a) = pop2(s)?;
                 s.push(a.wrapping_pow(b as u32));
             }
-            0x10 => { // NEG
+            0x10 => {
+                // NEG
                 let a = pop1(s)?;
                 s.push(a.wrapping_neg());
             }
-            0x11 => { // INC
+            0x11 => {
+                // INC
                 let a = pop1(s)?;
                 s.push(a.wrapping_add(1));
             }
-            0x12 => { // DEC
+            0x12 => {
+                // DEC
                 let a = pop1(s)?;
                 s.push(a.wrapping_sub(1));
             }
-            0x13 => { // ABS
+            0x13 => {
+                // ABS
                 let a = pop1(s)?;
                 s.push(a.wrapping_abs());
             }
 
             // Comparison
-            0x14 => { let (b, a) = pop2(s)?; s.push((a == b) as i32); } // EQ
-            0x15 => { let (b, a) = pop2(s)?; s.push((a != b) as i32); } // NEQ
-            0x16 => { let (b, a) = pop2(s)?; s.push((a < b) as i32); }  // LT
-            0x17 => { let (b, a) = pop2(s)?; s.push((a > b) as i32); }  // GT
-            0x18 => { let (b, a) = pop2(s)?; s.push((a <= b) as i32); } // LTE
-            0x19 => { let (b, a) = pop2(s)?; s.push((a >= b) as i32); } // GTE
-            0x1A => { let a = pop1(s)?; s.push((a == 0) as i32); }     // ISZERO
-            0x1B => { // WITHIN
+            0x14 => {
+                let (b, a) = pop2(s)?;
+                s.push((a == b) as i32);
+            } // EQ
+            0x15 => {
+                let (b, a) = pop2(s)?;
+                s.push((a != b) as i32);
+            } // NEQ
+            0x16 => {
+                let (b, a) = pop2(s)?;
+                s.push((a < b) as i32);
+            } // LT
+            0x17 => {
+                let (b, a) = pop2(s)?;
+                s.push((a > b) as i32);
+            } // GT
+            0x18 => {
+                let (b, a) = pop2(s)?;
+                s.push((a <= b) as i32);
+            } // LTE
+            0x19 => {
+                let (b, a) = pop2(s)?;
+                s.push((a >= b) as i32);
+            } // GTE
+            0x1A => {
+                let a = pop1(s)?;
+                s.push((a == 0) as i32);
+            } // ISZERO
+            0x1B => {
+                // WITHIN
                 let (max, min, v) = pop3(s)?;
                 s.push((min <= v && v <= max) as i32);
             }
 
             // Logical
-            0x26 => { let (b, a) = pop2(s)?; s.push(a & b); } // AND
-            0x27 => { let (b, a) = pop2(s)?; s.push(a | b); } // OR
-            0x28 => { let (b, a) = pop2(s)?; s.push(a ^ b); } // XOR
-            0x29 => { let a = pop1(s)?; s.push(!a); }         // NOT
+            0x26 => {
+                let (b, a) = pop2(s)?;
+                s.push(a & b);
+            } // AND
+            0x27 => {
+                let (b, a) = pop2(s)?;
+                s.push(a | b);
+            } // OR
+            0x28 => {
+                let (b, a) = pop2(s)?;
+                s.push(a ^ b);
+            } // XOR
+            0x29 => {
+                let a = pop1(s)?;
+                s.push(!a);
+            } // NOT
 
             // I/O
-            0x40 => { // LOAD_INPUT
+            0x40 => {
+                // LOAD_INPUT
                 let reg = operand.unwrap_or(0) as usize;
-                if reg < 16 { s.push(self.registers[reg]); } else { return Err("register out of range".into()); }
+                if reg < 16 {
+                    s.push(self.registers[reg]);
+                } else {
+                    return Err("register out of range".into());
+                }
             }
-            0x41 => { // STORE_OUTPUT
+            0x41 => {
+                // STORE_OUTPUT
                 let reg = operand.unwrap_or(0) as usize;
                 let val = pop1(s)?;
-                if reg < 16 { self.registers[reg] = val; } else { return Err("register out of range".into()); }
+                if reg < 16 {
+                    self.registers[reg] = val;
+                } else {
+                    return Err("register out of range".into());
+                }
             }
             0x42 => s.push(operand.unwrap_or(0)), // PUSH_F32
             0x43 => s.push(operand.unwrap_or(0)), // PUSH_I8
             0x44 => s.push(operand.unwrap_or(0)), // PUSH_I16
             0x45 => s.push(operand.unwrap_or(0)), // PUSH_I32
 
-            0x46 => { // ASSERT
+            0x46 => {
+                // ASSERT
                 let a = pop1(s)?;
                 if a == 0 {
                     self.fault = Some("Assertion failed".into());
@@ -431,14 +489,14 @@ impl FluxMiniVm {
 
             // Control
             0x31 => self.halted = true, // HALT
-            0x30 => { // JMP
+            0x30 => {
+                // JMP
                 self.pc = operand.unwrap_or(0) as usize;
             }
 
             // Range / domain / time / crypto — stubbed (not used by registry policies)
-            0x1C | 0x1D | 0x1E | 0x1F | 0x20 | 0x21 |
-            0x22 | 0x23 | 0x24 | 0x25 |
-            0x2A | 0x2B | 0x2C | 0x2D | 0x2E | 0x2F => {
+            0x1C | 0x1D | 0x1E | 0x1F | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x2A | 0x2B
+            | 0x2C | 0x2D | 0x2E | 0x2F => {
                 // no-op for registry policies
             }
 

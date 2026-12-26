@@ -5,7 +5,6 @@
 //! operations (install from file, list, info, run).  They do NOT hit the
 //! network — instead we pre-seed the policy directory.
 
-use std::fs;
 use std::path::PathBuf;
 
 /// Build FLX0 bytecode: LOAD_INPUT R0, PUSH 1, ADD, STORE_OUTPUT R1, HALT

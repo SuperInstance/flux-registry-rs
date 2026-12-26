@@ -1,6 +1,5 @@
 //! Integration tests for the policy store.
 
-use std::fs;
 use std::path::PathBuf;
 
 use flux_registry_cli_lib::policy::{Conservation, Policy, PolicyField};
