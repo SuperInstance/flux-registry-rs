@@ -56,3 +56,24 @@ fn a_run_that_did_not_finish_properly_faults() {
     let r = FluxMiniVm::new(grow, u64::MAX).run();
     assert!(r.fault.is_some() && r.stack_depth <= 1024);
 }
+
+#[test]
+fn overflow_in_add_sub_and_mul_is_a_fault() {
+    // PUSH_I32 a, PUSH_I32 b, op, HALT
+    for (a, op, b) in [
+        (i32::MAX, 0x0A, 1),
+        (i32::MIN, 0x0B, 1),
+        (i32::MAX, 0x0C, 2),
+    ] {
+        let mut code = vec![0x45];
+        code.extend(i32::to_le_bytes(a));
+        code.push(0x45);
+        code.extend(i32::to_le_bytes(b));
+        code.extend([op, 0x31]);
+        let result = flux_registry_cli_lib::vm::FluxMiniVm::new(&code, 10).run();
+        assert!(
+            result.fault.is_some(),
+            "opcode {op:#x} wrapped: {result:?}"
+        );
+    }
+}

@@ -301,17 +301,17 @@ impl FluxMiniVm {
             0x0A => {
                 // ADD
                 let (b, a) = pop2(s)?;
-                s.push(a.wrapping_add(b));
+                s.push(a.checked_add(b).ok_or("overflow in ADD")?);
             }
             0x0B => {
                 // SUB
                 let (b, a) = pop2(s)?;
-                s.push(a.wrapping_sub(b));
+                s.push(a.checked_sub(b).ok_or("overflow in SUB")?);
             }
             0x0C => {
                 // MUL
                 let (b, a) = pop2(s)?;
-                s.push(a.wrapping_mul(b));
+                s.push(a.checked_mul(b).ok_or("overflow in MUL")?);
             }
             0x0D => {
                 // DIV
