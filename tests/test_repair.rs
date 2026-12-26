@@ -71,9 +71,6 @@ fn overflow_in_add_sub_and_mul_is_a_fault() {
         code.extend(i32::to_le_bytes(b));
         code.extend([op, 0x31]);
         let result = flux_registry_cli_lib::vm::FluxMiniVm::new(&code, 10).run();
-        assert!(
-            result.fault.is_some(),
-            "opcode {op:#x} wrapped: {result:?}"
-        );
+        assert!(result.fault.is_some(), "opcode {op:#x} wrapped: {result:?}");
     }
 }
