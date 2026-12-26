@@ -8,8 +8,7 @@ use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
 
 /// Base URL for the static registry on GitHub raw.
-const REGISTRY_BASE: &str =
-    "https://raw.githubusercontent.com/SuperInstance/flux-registry/main";
+const REGISTRY_BASE: &str = "https://raw.githubusercontent.com/SuperInstance/flux-registry/main";
 const INDEX_URL: &str =
     "https://raw.githubusercontent.com/SuperInstance/flux-registry/main/registry/index.json";
 

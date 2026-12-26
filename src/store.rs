@@ -83,8 +83,8 @@ impl PolicyStore {
             ));
         }
         let data = fs::read_to_string(&path)?;
-        let policy: Policy = serde_json::from_str(&data)
-            .with_context(|| format!("parsing {}", path.display()))?;
+        let policy: Policy =
+            serde_json::from_str(&data).with_context(|| format!("parsing {}", path.display()))?;
         Ok(policy)
     }
 

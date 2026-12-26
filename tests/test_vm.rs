@@ -71,18 +71,22 @@ fn test_deadband_logic() {
     let bc = make_deadband_bytecode();
 
     for (temp, expected) in [
-        (72, 0),  // idle
-        (80, 1),  // cool
-        (60, 2),  // heat
-        (65, 0),  // boundary: not below 65 → idle
-        (75, 0),  // boundary: not above 75 → idle
-        (76, 1),  // cool
-        (64, 2),  // heat
+        (72, 0), // idle
+        (80, 1), // cool
+        (60, 2), // heat
+        (65, 0), // boundary: not below 65 → idle
+        (75, 0), // boundary: not above 75 → idle
+        (76, 1), // cool
+        (64, 2), // heat
     ] {
         let mut vm = FluxMiniVm::new(&bc, 100);
         vm.set_register(0, temp);
         let result = vm.run();
-        assert!(result.fault.is_none(), "fault at temp={temp}: {:?}", result.fault);
+        assert!(
+            result.fault.is_none(),
+            "fault at temp={temp}: {:?}",
+            result.fault
+        );
         assert_eq!(
             result.registers["R1"], expected,
             "temp={temp} should give action={expected}"
