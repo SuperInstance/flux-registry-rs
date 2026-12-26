@@ -6,21 +6,22 @@
 //!   flux-registry info <policy>             Show detailed info about a policy
 //!   flux-registry run <policy> --input K=V  Run a policy with given inputs
 //!   flux-registry remove <policy>           Remove an installed policy
-//!   flux-registry update-index              Refresh the local registry cache
+//!   flux-registry update-index              Check the registry and count its policies
 
 use std::collections::HashMap;
 use std::io::{self, Write};
 
 use clap::{Parser, Subcommand};
 
+use flux_registry_cli_lib::policy::Policy;
 use flux_registry_cli_lib::registry;
 use flux_registry_cli_lib::store::PolicyStore;
-use flux_registry_cli_lib::vm::FluxMiniVm;
+use flux_registry_cli_lib::vm::{parse_register, FluxMiniVm};
 
 #[derive(Parser)]
 #[command(
     name = "flux-registry",
-    version = "0.1.0",
+    version,
     about = "FLUX Registry — install and run pre-compiled agent policies",
     long_about = "Pre-compiled FLUX agent policies, installable and runnable.\n\
                   The registry is a static JSON index on GitHub — no server required."
@@ -64,7 +65,7 @@ enum Commands {
         /// Policy name
         name: String,
     },
-    /// Refresh the local registry index cache
+    /// Fetch the registry index and report how many policies it lists
     UpdateIndex,
 }
 
@@ -101,10 +102,23 @@ fn cmd_install(name: &str) -> anyhow::Result<()> {
     let policy = client.fetch_policy(name)?;
     let store = PolicyStore::new();
     let dest = store.save(&policy)?;
-    println!("✅ Installed {} v{}", policy.name, policy.version);
-    println!("   {}", policy.description);
+    warn_if_unverified(&policy)?;
+    println!("✅ Installed {} v{}", policy.name, clean(&policy.version));
+    println!("   {}", clean(&policy.description));
     println!("   Bytecode: {} bytes", policy.bytecode_size);
     println!("   Location: {}", dest.display());
+    Ok(())
+}
+
+/// Text from outside, without terminal control characters.
+fn clean(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
+fn warn_if_unverified(policy: &Policy) -> anyhow::Result<()> {
+    if !policy.verified_bytecode()?.1 {
+        eprintln!("⚠ The registry gives no hash for this policy: its bytecode is not verified.");
+    }
     Ok(())
 }
 
@@ -168,18 +182,21 @@ fn cmd_info(name: &str) -> anyhow::Result<()> {
     };
 
     println!("  Name:     {}", policy.name);
-    println!("  Version:  {}", policy.version);
-    println!("  Author:   {}", policy.author);
-    println!("  Source:   {}", policy.source);
-    println!("  License:  {}", policy.license);
+    println!("  Version:  {}", clean(&policy.version));
+    println!("  Author:   {}", clean(&policy.author));
+    println!("  Source:   {}", clean(&policy.source));
+    println!("  License:  {}", clean(&policy.license));
     println!();
-    println!("  {}", policy.description);
+    println!("  {}", clean(&policy.description));
     println!();
     println!("  Inputs:");
     for inp in &policy.inputs {
         println!(
             "    {}: {} ({}) — {}",
-            inp.register, inp.name, inp.field_type, inp.description
+            clean(&inp.register),
+            clean(&inp.name),
+            clean(&inp.field_type),
+            clean(&inp.description)
         );
     }
     println!("  Outputs:");
@@ -187,12 +204,19 @@ fn cmd_info(name: &str) -> anyhow::Result<()> {
         let vals = if out.values.is_empty() {
             String::new()
         } else {
-            let pairs: Vec<String> = out.values.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            let pairs: Vec<String> = out
+                .values
+                .iter()
+                .map(|(k, v)| format!("{}={}", clean(k), clean(v)))
+                .collect();
             format!(" [{}]", pairs.join(", "))
         };
         println!(
             "    {}: {} ({}){vals} — {}",
-            out.register, out.name, out.field_type, out.description
+            clean(&out.register),
+            clean(&out.name),
+            clean(&out.field_type),
+            clean(&out.description)
         );
     }
     println!();
@@ -202,10 +226,10 @@ fn cmd_info(name: &str) -> anyhow::Result<()> {
     );
     println!("  Bytecode:     {} bytes", policy.bytecode_size);
     if !policy.bytecode_hash.is_empty() {
-        let short = &policy.bytecode_hash[..policy.bytecode_hash.len().min(32)];
+        let short: String = clean(&policy.bytecode_hash).chars().take(32).collect();
         println!("  Hash:         {short}...");
     }
-    println!("  Conformance:  {}", policy.conformance);
+    println!("  Conformance:  {}", clean(&policy.conformance));
 
     Ok(())
 }
@@ -222,7 +246,8 @@ fn cmd_run(name: &str, raw_inputs: &[String], verbose: bool) -> anyhow::Result<(
     }
 
     let policy = store.get(name)?;
-    let bytecode = policy.decode_bytecode()?;
+    let (bytecode, _) = policy.verified_bytecode()?;
+    warn_if_unverified(&policy)?;
 
     // Parse inputs
     let mut inputs: HashMap<String, i32> = HashMap::new();
@@ -233,13 +258,20 @@ fn cmd_run(name: &str, raw_inputs: &[String], verbose: bool) -> anyhow::Result<(
         let parsed: i32 = val
             .parse()
             .map_err(|_| anyhow::anyhow!("invalid integer value for '{key}': {val}"))?;
-        inputs.insert(key.to_string(), parsed);
+        if !policy.inputs.iter().any(|i| i.name == key) {
+            anyhow::bail!("'{key}' is not an input of this policy");
+        }
+        if inputs.insert(key.to_string(), parsed).is_some() {
+            anyhow::bail!("input '{key}' given twice");
+        }
     }
 
-    // Warn about missing inputs
     for inp in &policy.inputs {
         if !inputs.contains_key(&inp.name) {
-            eprintln!("⚠ Missing input '{}' ({}), using 0", inp.name, inp.register);
+            anyhow::bail!("missing input '{}'", clean(&inp.name));
+        }
+        if !matches!(parse_register(&inp.register), Some(0..=15)) {
+            anyhow::bail!("policy names a register that does not exist");
         }
     }
 
@@ -255,18 +287,15 @@ fn cmd_run(name: &str, raw_inputs: &[String], verbose: bool) -> anyhow::Result<(
     // Decode outputs
     println!("Outputs:");
     for out in &policy.outputs {
-        let reg_name = &out.register;
-        let raw_val = *result.registers.get(reg_name).unwrap_or(&0);
-        if out.values.is_empty() {
-            println!("  {} = {}", out.name, raw_val);
-        } else {
-            let label = out
-                .values
-                .get(&raw_val.to_string())
-                .cloned()
-                .unwrap_or_else(|| raw_val.to_string());
-            println!("  {} = {}", out.name, label);
-        }
+        let raw_val = parse_register(&out.register)
+            .and_then(|i| result.registers.get(&format!("R{i}")))
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("policy names a register that does not exist"))?;
+        let label = out
+            .values
+            .get(&raw_val.to_string())
+            .map_or_else(|| raw_val.to_string(), |v| clean(v));
+        println!("  {} = {}", clean(&out.name), label);
     }
 
     if verbose {
@@ -294,7 +323,7 @@ fn cmd_update_index() -> anyhow::Result<()> {
     let client = registry::RegistryClient::new();
     let index = client.fetch_index()?;
     println!(
-        "✅ Registry updated — {} policies available",
+        "✅ Registry reachable — {} policies available",
         index.total_policies
     );
     Ok(())
@@ -329,11 +358,14 @@ fn print_policy_table(rows: &[PolicyRow]) {
         "──────", "──────────", "─────"
     );
     for r in rows {
-        let desc: String = r.description.chars().take(40).collect();
+        let desc: String = clean(r.description).chars().take(40).collect();
         let _ = writeln!(
             w,
             "  {:<name_w$} {:<ver_w$} {:<8} {}",
-            r.name, r.version, r.size, desc
+            clean(r.name),
+            clean(r.version),
+            r.size,
+            desc
         );
     }
 }

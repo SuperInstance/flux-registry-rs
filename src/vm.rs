@@ -1,7 +1,7 @@
 //! FLX0 stack-based mini VM.
 //!
 //! Interprets the FLX0 bytecode format used by registry policies.
-//! Uses `fluxvm` register types for the register file.
+//! A run succeeds only if it reaches `HALT`.
 
 use std::collections::HashMap;
 
@@ -11,27 +11,12 @@ use anyhow::Result;
 // Opcode tables
 // ------------------------------------------------------------------
 
-/// Opcodes that consume a single immediate operand.
-const IMMEDIATE_OPS: &[u8] = &[
-    0x01, // PUSH
-    0x08, // PEEK
-    0x1C, // SET_RANGE_MIN
-    0x1D, // SET_RANGE_MAX
-    0x22, // SET_DOMAIN
-    0x2D, // VERIFY_HASH
-    0x2E, // CHECK_SIGNATURE
-    0x2F, // RESTRICT_EXEC
-    0x30, // JMP
-    0x40, // LOAD_INPUT
-    0x41, // STORE_OUTPUT
-    0x42, // PUSH_F32
-    0x43, // PUSH_I8
-    0x44, // PUSH_I16
-    0x45, // PUSH_I32
-];
+/// Most steps and stack values a run may use, whatever a policy declares.
+const MAX_STEPS: u64 = 1_000_000;
+const MAX_STACK: usize = 1024;
 
 fn is_immediate(op: u8) -> bool {
-    IMMEDIATE_OPS.contains(&op)
+    matches!(op, 0x01 | 0x08 | 0x30 | 0x40..=0x45)
 }
 
 fn opcode_name(op: u8) -> &'static str {
@@ -102,91 +87,42 @@ fn opcode_name(op: u8) -> &'static str {
 // ------------------------------------------------------------------
 
 /// Read an immediate operand starting at `pc` (the byte *after* the opcode).
-/// Returns `(value, new_pc)`.
-fn read_operand(bytecode: &[u8], pc: usize) -> (i32, usize) {
-    if pc >= bytecode.len() {
-        // Truncated instruction — return HALT signal by giving pc beyond end
-        return (0, bytecode.len());
-    }
-    let opcode = bytecode[pc - 1]; // opcode byte was at pc-1
-
+/// Returns `(value, new_pc)`; an operand that is not all there is an error.
+fn read_operand(bytecode: &[u8], opcode: u8, pc: usize) -> Result<(i32, usize), String> {
+    let take = |at: usize, n: usize| {
+        bytecode
+            .get(at..at + n)
+            .ok_or_else(|| format!("truncated operand of {}", opcode_name(opcode)))
+    };
+    let int = |b: &[u8]| match *b {
+        [a] => i32::from(a as i8),
+        [a, b] => i32::from(i16::from_le_bytes([a, b])),
+        [a, b, c, d] => i32::from_le_bytes([a, b, c, d]),
+        _ => unreachable!("only called with 1, 2 or 4 bytes"),
+    };
     match opcode {
-        // PUSH (0x01): size-prefixed integer
+        // PUSH: size byte, then the integer
         0x01 => {
-            let size = bytecode[pc] as usize;
-            let val = match size {
-                1 => bytecode.get(pc + 1).map(|&b| b as i8 as i32).unwrap_or(0),
-                2 => bytecode
-                    .get(pc + 1..pc + 3)
-                    .map(|b| i16::from_le_bytes([b[0], b[1]]) as i32)
-                    .unwrap_or(0),
-                4 => bytecode
-                    .get(pc + 1..pc + 5)
-                    .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                    .unwrap_or(0),
-                _ => 0,
-            };
-            (val, pc + 1 + size)
+            let size = usize::from(take(pc, 1)?[0]);
+            if !matches!(size, 1 | 2 | 4) {
+                return Err(format!("PUSH of size {size}"));
+            }
+            Ok((int(take(pc + 1, size)?), pc + 1 + size))
         }
-
-        // Register-based ops: single raw byte
-        0x40 | 0x41 | 0x08 | 0x30 | 0x2F => (bytecode[pc] as i32, pc + 1),
-
-        // PUSH_F32 (0x42): 4-byte IEEE-754 LE float
+        // PUSH_F32: only values that are whole numbers fit the integer stack
         0x42 => {
-            if pc + 3 < bytecode.len() {
-                let bytes = [
-                    bytecode[pc],
-                    bytecode[pc + 1],
-                    bytecode[pc + 2],
-                    bytecode[pc + 3],
-                ];
-                let f = f32::from_le_bytes(bytes);
-                // Encode float into i32 bits for stack transport; caller treats as value
-                (f as i32, pc + 4)
-            } else {
-                (0, pc)
+            let b = take(pc, 4)?;
+            let f = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            if f.fract() != 0.0 || f < i32::MIN as f32 || f >= i32::MAX as f32 {
+                return Err(format!("PUSH_F32 {f} is not a 32-bit whole number"));
             }
+            Ok((f as i32, pc + 4))
         }
-
-        // PUSH_I8
-        0x43 => {
-            if pc < bytecode.len() {
-                (bytecode[pc] as i8 as i32, pc + 1)
-            } else {
-                (0, pc)
-            }
-        }
-        // PUSH_I16
-        0x44 => {
-            if pc + 1 < bytecode.len() {
-                (
-                    i16::from_le_bytes([bytecode[pc], bytecode[pc + 1]]) as i32,
-                    pc + 2,
-                )
-            } else {
-                (0, pc)
-            }
-        }
-        // PUSH_I32
-        0x45 => {
-            if pc + 3 < bytecode.len() {
-                (
-                    i32::from_le_bytes([
-                        bytecode[pc],
-                        bytecode[pc + 1],
-                        bytecode[pc + 2],
-                        bytecode[pc + 3],
-                    ]),
-                    pc + 4,
-                )
-            } else {
-                (0, pc)
-            }
-        }
-
-        // Fallback: single byte
-        _ => (bytecode[pc] as i32, pc + 1),
+        0x43 => Ok((int(take(pc, 1)?), pc + 1)),
+        0x44 => Ok((int(take(pc, 2)?), pc + 2)),
+        0x45 => Ok((int(take(pc, 4)?), pc + 4)),
+        // register and address operands: one unsigned byte
+        _ => Ok((i32::from(take(pc, 1)?[0]), pc + 1)),
     }
 }
 
@@ -219,14 +155,17 @@ pub struct FluxMiniVm {
 impl FluxMiniVm {
     /// Create a new VM from raw bytecode (with or without FLX0 header).
     pub fn new(bytecode: &[u8], max_steps: u64) -> Self {
-        // Strip FLX0 header if present
-        let body = if bytecode.len() >= 6 && &bytecode[..4] == b"FLX0" {
-            let body_len = u16::from_le_bytes([bytecode[4], bytecode[5]]) as usize;
-            let end = 6 + body_len;
-            if end <= bytecode.len() {
-                &bytecode[6..end]
-            } else {
+        // Strip FLX0 header if present; it must announce the length that is there
+        let mut fault = None;
+        let body = if bytecode.starts_with(b"FLX0") {
+            let len = bytecode
+                .get(4..6)
+                .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])));
+            if len == bytecode.len().checked_sub(6) && len.is_some() {
                 &bytecode[6..]
+            } else {
+                fault = Some("FLX0 header does not match the length".to_string());
+                &[]
             }
         } else {
             bytecode
@@ -238,9 +177,9 @@ impl FluxMiniVm {
             registers: [0; 16],
             pc: 0,
             steps: 0,
-            max_steps,
+            max_steps: max_steps.min(MAX_STEPS),
             halted: false,
-            fault: None,
+            fault,
         }
     }
 
@@ -251,26 +190,23 @@ impl FluxMiniVm {
         }
     }
 
-    /// Run to completion.
+    /// Run until `HALT`. Anything else that stops the run sets `fault`.
     pub fn run(&mut self) -> VmResult {
-        while !self.halted && self.steps < self.max_steps && self.pc < self.bytecode.len() {
-            self.steps += 1;
-            let opcode = self.bytecode[self.pc];
-            self.pc += 1;
-
-            // Read immediate operand if needed
-            let operand = if is_immediate(opcode) {
-                let (val, new_pc) = read_operand(&self.bytecode, self.pc);
-                self.pc = new_pc;
-                Some(val)
-            } else {
-                None
-            };
-
-            if let Err(e) = self.exec(opcode_name(opcode), opcode, operand) {
+        while self.fault.is_none()
+            && !self.halted
+            && self.steps < self.max_steps
+            && self.pc < self.bytecode.len()
+        {
+            if let Err(e) = self.step() {
                 self.fault = Some(e);
-                break;
             }
+        }
+        if self.fault.is_none() && !self.halted {
+            self.fault = Some(if self.pc < self.bytecode.len() {
+                "step limit reached before HALT".into()
+            } else {
+                "program ended without HALT".into()
+            });
         }
 
         let mut registers = HashMap::new();
@@ -287,6 +223,25 @@ impl FluxMiniVm {
         }
     }
 
+    fn step(&mut self) -> Result<(), String> {
+        self.steps += 1;
+        let opcode = self.bytecode[self.pc];
+        self.pc += 1;
+        let operand = if is_immediate(opcode) {
+            let (val, new_pc) = read_operand(&self.bytecode, opcode, self.pc)?;
+            self.pc = new_pc;
+            Some(val)
+        } else {
+            None
+        };
+        self.exec(opcode_name(opcode), opcode, operand)?;
+        if self.stack.len() > MAX_STACK {
+            self.stack.truncate(MAX_STACK);
+            return Err("stack overflow".into());
+        }
+        Ok(())
+    }
+
     fn exec(&mut self, _name: &str, opcode: u8, operand: Option<i32>) -> Result<(), String> {
         let s = &mut self.stack;
 
@@ -294,7 +249,7 @@ impl FluxMiniVm {
             0x00 => {}                            // NOP
             0x01 => s.push(operand.unwrap_or(0)), // PUSH
             0x02 => {
-                s.pop();
+                pop1(s)?;
             } // POP
             0x03 => {
                 // DUP
@@ -364,7 +319,7 @@ impl FluxMiniVm {
                 if b == 0 {
                     return Err("division by zero".into());
                 }
-                s.push(a.wrapping_div(b));
+                s.push(a.checked_div(b).ok_or("overflow in DIV")?);
             }
             0x0E => {
                 // MOD
@@ -372,32 +327,33 @@ impl FluxMiniVm {
                 if b == 0 {
                     return Err("modulo by zero".into());
                 }
-                s.push(a.wrapping_rem(b));
+                s.push(a.checked_rem(b).ok_or("overflow in MOD")?);
             }
             0x0F => {
                 // EXP
                 let (b, a) = pop2(s)?;
-                s.push(a.wrapping_pow(b as u32));
+                let e = u32::try_from(b).map_err(|_| "negative exponent")?;
+                s.push(a.checked_pow(e).ok_or("overflow in EXP")?);
             }
             0x10 => {
                 // NEG
                 let a = pop1(s)?;
-                s.push(a.wrapping_neg());
+                s.push(a.checked_neg().ok_or("overflow in NEG")?);
             }
             0x11 => {
                 // INC
                 let a = pop1(s)?;
-                s.push(a.wrapping_add(1));
+                s.push(a.checked_add(1).ok_or("overflow in INC")?);
             }
             0x12 => {
                 // DEC
                 let a = pop1(s)?;
-                s.push(a.wrapping_sub(1));
+                s.push(a.checked_sub(1).ok_or("overflow in DEC")?);
             }
             0x13 => {
                 // ABS
                 let a = pop1(s)?;
-                s.push(a.wrapping_abs());
+                s.push(a.checked_abs().ok_or("overflow in ABS")?);
             }
 
             // Comparison
@@ -491,13 +447,16 @@ impl FluxMiniVm {
             0x31 => self.halted = true, // HALT
             0x30 => {
                 // JMP
-                self.pc = operand.unwrap_or(0) as usize;
+                let to = operand.unwrap_or(0) as usize;
+                if to >= self.bytecode.len() {
+                    return Err("jump outside the program".into());
+                }
+                self.pc = to;
             }
 
-            // Range / domain / time / crypto — stubbed (not used by registry policies)
-            0x1C | 0x1D | 0x1E | 0x1F | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x2A | 0x2B
-            | 0x2C | 0x2D | 0x2E | 0x2F => {
-                // no-op for registry policies
+            // Range, domain, time and crypto opcodes are not implemented
+            0x1C..=0x25 | 0x2A..=0x2F => {
+                return Err(format!("{} is not supported", opcode_name(opcode)));
             }
 
             _ => {

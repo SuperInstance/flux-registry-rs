@@ -2,6 +2,7 @@
 //!
 //! Fetches policy JSON from the static GitHub raw URL index.
 
+use std::io::Read;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{anyhow, Context, Result};
@@ -18,6 +19,20 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Minimum-age before the cache is considered stale (5 min).
 const CACHE_TTL: Duration = Duration::from_secs(300);
 
+/// Largest response that is read from the registry.
+const MAX_RESPONSE: u64 = 1024 * 1024;
+
+fn read_json<T: serde::de::DeserializeOwned>(resp: ureq::Response) -> Result<T> {
+    let mut body = Vec::new();
+    resp.into_reader()
+        .take(MAX_RESPONSE + 1)
+        .read_to_end(&mut body)?;
+    if body.len() as u64 > MAX_RESPONSE {
+        return Err(anyhow!("registry response is too large"));
+    }
+    Ok(serde_json::from_slice(&body)?)
+}
+
 /// Client for the remote registry.
 pub struct RegistryClient {
     agent: ureq::Agent,
@@ -33,7 +48,7 @@ impl RegistryClient {
     pub fn new() -> Self {
         let agent = ureq::AgentBuilder::new()
             .timeout(HTTP_TIMEOUT)
-            .user_agent("flux-registry-rs/0.1.0")
+            .user_agent("flux-registry-rs/0.2.0")
             .build();
         Self { agent }
     }
@@ -45,21 +60,29 @@ impl RegistryClient {
             .get(INDEX_URL)
             .call()
             .map_err(|e| anyhow!("registry index fetch failed: {e}"))?;
-        let index: RegistryIndex = resp.into_json()?;
+        let index: RegistryIndex = read_json(resp)?;
         Ok(index)
     }
 
     /// Fetch a full policy JSON from the registry by name.
     pub fn fetch_policy(&self, name: &str) -> Result<crate::policy::Policy> {
+        if !crate::policy::valid_name(name) {
+            return Err(anyhow!("invalid policy name {name:?}"));
+        }
         let url = format!("{REGISTRY_BASE}/registry/{name}.json");
         let resp = self
             .agent
             .get(&url)
             .call()
             .map_err(|e| anyhow!("policy fetch failed for '{name}': {e}"))?;
-        let policy: crate::policy::Policy = resp
-            .into_json()
-            .with_context(|| format!("parsing policy JSON from {url}"))?;
+        let policy: crate::policy::Policy =
+            read_json(resp).with_context(|| format!("parsing policy JSON from {url}"))?;
+        if policy.name != name {
+            return Err(anyhow!(
+                "asked for '{name}', the registry sent another policy"
+            ));
+        }
+        policy.verified_bytecode()?;
         Ok(policy)
     }
 

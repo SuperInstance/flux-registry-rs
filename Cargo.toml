@@ -1,12 +1,13 @@
 [package]
 name = "flux-registry-cli"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "FLUX Registry CLI — install and run pre-compiled agent policies"
 license = "MIT"
 authors = ["SuperInstance"]
 keywords = ["flux", "vm", "policy", "registry", "agent"]
 categories = ["command-line-utilities", "development-tools"]
+exclude = [".github/"]
 homepage = "https://github.com/SuperInstance/flux-registry-rs"
 repository = "https://github.com/SuperInstance/flux-registry-rs"
 
@@ -26,7 +27,6 @@ base64 = "0.22"
 ureq = { version = "2", features = ["json"] }
 anyhow = "1"
 dirs = "5"
-fluxvm = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
